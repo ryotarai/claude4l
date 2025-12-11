@@ -90,52 +90,55 @@ async function main() {
 
     // Start stream listener
     streamLoopPromise = (async () => {
-      try {
-        const stream = client.connect({ sessionId });
-        for await (const res of stream) {
-          if (res.type.case === "result") {
-            const body = res.type.value.body;
-            console.log(`[Agent] Received result from stream: ${body}`);
+      while (true) {
+        try {
+          console.log("[Agent] Connecting to stream...");
+          const stream = client.connect({ sessionId });
+          for await (const res of stream) {
+            if (res.type.case === "result") {
+              const body = res.type.value.body;
+              console.log(`[Agent] Received result from stream: ${body}`);
 
-            try {
-              const result = JSON.parse(body); // Expected: { id: string, approved: boolean }
-              if (result.id && typeof result.approved === 'boolean') {
-                const pending = pendingApprovals.get(result.id);
-                if (pending) {
-                  if (result.approved) {
-                    pending.resolve({
-                      behavior: "allow",
-                      updatedInput: pending.toolInput,
-                    });
+              try {
+                const result = JSON.parse(body); // Expected: { id: string, approved: boolean }
+                if (result.id && typeof result.approved === 'boolean') {
+                  const pending = pendingApprovals.get(result.id);
+                  if (pending) {
+                    if (result.approved) {
+                      pending.resolve({
+                        behavior: "allow",
+                        updatedInput: pending.toolInput,
+                      });
+                    } else {
+                      pending.resolve({
+                        behavior: "deny",
+                        message: "Denied by the user",
+                      });
+                    }
+                    pendingApprovals.delete(result.id);
                   } else {
-                    pending.resolve({
-                      behavior: "deny",
-                      message: "Denied by the user",
-                    });
+                    console.warn(`[Agent] Received result for unknown ID: ${result.id}`);
                   }
-                  pendingApprovals.delete(result.id);
-                } else {
-                  console.warn(`[Agent] Received result for unknown ID: ${result.id}`);
+                  continue;
                 }
-                continue;
+              } catch (e) {
+                // Fallback or ignore non-JSON messages if any (e.g. legacy yes/no if we kept it, but we are moving to IDs)
+                console.log(`[Agent] Failed to parse result as JSON: ${e}`);
               }
-            } catch (e) {
-              // Fallback or ignore non-JSON messages if any (e.g. legacy yes/no if we kept it, but we are moving to IDs)
-              console.log(`[Agent] Failed to parse result as JSON: ${e}`);
-            }
 
-            // Legacy support (optional, can be removed if strictly enforcing new format)
-            if (body.toLowerCase() === "yes" || body.toLowerCase() === "no") {
-              // We don't have an ID for legacy 'yes/no', so we can't reliably resolve a specific promise if multiple are pending.
-              // For now, we ignore or log.
-              console.warn("[Agent] Received legacy 'yes/no' response but multiple approvals are now supported via IDs.");
+              // Legacy support (optional, can be removed if strictly enforcing new format)
+              if (body.toLowerCase() === "yes" || body.toLowerCase() === "no") {
+                // We don't have an ID for legacy 'yes/no', so we can't reliably resolve a specific promise if multiple are pending.
+                // For now, we ignore or log.
+                console.warn("[Agent] Received legacy 'yes/no' response but multiple approvals are now supported via IDs.");
+              }
             }
           }
+        } catch (err: any) {
+          console.error("[Agent] Stream error (will retry in 3s):", err);
+          // Wait before reconnecting to avoid tight loop
+          await new Promise(resolve => setTimeout(resolve, 3000));
         }
-      } catch (err: any) {
-        console.error("[Agent] Stream error:", err);
-        // If stream dies, we might want to kill the agent or reconnect?
-        // For now, simple exit or log
       }
     })();
 
