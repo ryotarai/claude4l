@@ -42,9 +42,9 @@ async function main() {
     await fetch(`${serverUrl}/api/agent/activity`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ 
-        sessionId, 
-        activity: { type, body } 
+      body: JSON.stringify({
+        sessionId,
+        activity: { type, body }
       } as AgentActivityRequest),
     });
   };
@@ -54,7 +54,7 @@ async function main() {
   const issue = agentSession.issue;
   const comments = agentSession.previousComments || [];
   const latestComment = agentSession.comment;
-  
+
   if (!issue) {
     throw new Error("No issue found in payload");
   }
@@ -62,7 +62,7 @@ async function main() {
   // Construct prompt
   let prompt = `You are an agent helping with Linear issue: ${issue.identifier} - ${issue.title}\n\n`;
   prompt += `Description:\n${issue.description || "(No description)"}\n\n`;
-  
+
   if (comments.length > 0) {
     prompt += `Previous comments:\n`;
     for (const c of comments) {
@@ -74,63 +74,82 @@ async function main() {
   if (latestComment) {
     prompt += `Latest request:\n${latestComment.body}\n`;
   }
-  
+
   try {
     await sendActivity("thought", "Agent started processing with Claude Code...");
 
     // Setup ConnectRPC client and stream listener
     const transport = createConnectTransport({
-       baseUrl: serverUrl,
-       httpVersion: "1.1" 
+      baseUrl: serverUrl,
+      httpVersion: "1.1"
     });
     const client = createClient(AgentService, transport);
-    
-    let pendingApprovalResolve: ((approved: PermissionResult) => void) | null = null;
-    let pendingToolInput: any | null = null;
+
+    const pendingApprovals = new Map<string, { resolve: (result: PermissionResult) => void, toolInput: any }>();
     let streamLoopPromise: Promise<void> | null = null;
 
     // Start stream listener
     streamLoopPromise = (async () => {
-       try {
-          const stream = client.connect({ sessionId });
-          for await (const res of stream) {
-             if (res.type.case === "result") {
-                const body = res.type.value.body;
-                console.log(`[Agent] Received result from stream: ${body}`);
-                if (pendingApprovalResolve) {
-                  const resolve: ((approved: PermissionResult) => void) = pendingApprovalResolve
-                  if (body.toLowerCase() === "yes"){
-                    resolve({
+      try {
+        const stream = client.connect({ sessionId });
+        for await (const res of stream) {
+          if (res.type.case === "result") {
+            const body = res.type.value.body;
+            console.log(`[Agent] Received result from stream: ${body}`);
+
+            try {
+              const result = JSON.parse(body); // Expected: { id: string, approved: boolean }
+              if (result.id && typeof result.approved === 'boolean') {
+                const pending = pendingApprovals.get(result.id);
+                if (pending) {
+                  if (result.approved) {
+                    pending.resolve({
                       behavior: "allow",
-                      updatedInput: pendingToolInput,
-                    })
+                      updatedInput: pending.toolInput,
+                    });
                   } else {
-                    resolve({
+                    pending.resolve({
                       behavior: "deny",
                       message: "Denied by the user",
-                    })
+                    });
                   }
-                  pendingApprovalResolve = null;
+                  pendingApprovals.delete(result.id);
+                } else {
+                  console.warn(`[Agent] Received result for unknown ID: ${result.id}`);
                 }
-             }
+                continue;
+              }
+            } catch (e) {
+              // Fallback or ignore non-JSON messages if any (e.g. legacy yes/no if we kept it, but we are moving to IDs)
+              console.log(`[Agent] Failed to parse result as JSON: ${e}`);
+            }
+
+            // Legacy support (optional, can be removed if strictly enforcing new format)
+            if (body.toLowerCase() === "yes" || body.toLowerCase() === "no") {
+              // We don't have an ID for legacy 'yes/no', so we can't reliably resolve a specific promise if multiple are pending.
+              // For now, we ignore or log.
+              console.warn("[Agent] Received legacy 'yes/no' response but multiple approvals are now supported via IDs.");
+            }
           }
-       } catch (err: any) {
-          console.error("[Agent] Stream error:", err);
-          // If stream dies, we might want to kill the agent or reconnect?
-          // For now, simple exit or log
-       }
+        }
+      } catch (err: any) {
+        console.error("[Agent] Stream error:", err);
+        // If stream dies, we might want to kill the agent or reconnect?
+        // For now, simple exit or log
+      }
     })();
 
-    const stream = query({ 
-       prompt,
-       options: {
+    const stream = query({
+      prompt,
+      options: {
         canUseTool: async (toolName: string, toolInput: any): Promise<PermissionResult> => {
           console.log(`[Agent] Requesting approval for tool: ${toolName}`);
-          await sendActivity("elicitation", `I specifically need your approval to use tool **${toolName}**. Reply "yes" to approve or "no" to deny.`);
-          
+          const id = Math.random().toString(36).substring(2, 8).toLowerCase();
+
+          await sendActivity("elicitation", `I specifically need your approval to use tool **${toolName}**. Reply "approve ${id}" to approve or "deny ${id}" to deny.\n\n\`\`\`\n${JSON.stringify(toolInput)}\n\`\`\``);
+
           return new Promise<PermissionResult>((resolve) => {
-            pendingToolInput = toolInput;
-            pendingApprovalResolve = resolve;
+            pendingApprovals.set(id, { resolve, toolInput });
           });
         },
       },
@@ -142,18 +161,18 @@ async function main() {
           if (message.message.content && message.message.content.length > 0) {
             const text = message.message.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n');
             if (text) {
-               await sendActivity("thought", text);
+              await sendActivity("thought", text);
             }
           }
           break;
         case "result":
-           if (message.subtype === 'success') {
-             await sendActivity("response", message.result);
-           } else if (message.is_error) {
-             const errorMsg = 'errors' in message ? message.errors.join(', ') : "Unknown error";
-             await sendActivity("error", `Claude Code Error: ${errorMsg}`);
-           }
-           break;
+          if (message.subtype === 'success') {
+            await sendActivity("response", message.result);
+          } else if (message.is_error) {
+            const errorMsg = 'errors' in message ? message.errors.join(', ') : "Unknown error";
+            await sendActivity("error", `Claude Code Error: ${errorMsg}`);
+          }
+          break;
       }
     }
 

@@ -61,8 +61,23 @@ export function registerWebhookRoutes(app: Hono) {
           return;
         }
 
-        if (body === "yes" || body === "no") {
-          console.log(`[Webhook] Received approval '${body}' for session ${sessionId}`);
+        if (body.match(/^(approve|deny)\s+([a-z0-9]+)$/i)) {
+          const match = body.match(/^(approve|deny)\s+([a-z0-9]+)$/i);
+          const approved = match && match[1].toLowerCase() === "approve";
+          const id = match && match[2].toLowerCase();
+
+          if (id) {
+            console.log(`[Webhook] Received approval '${approved}' for session ${sessionId} with ID ${id}`);
+            const activity = create(AgentActivitySchema, {
+              type: "result",
+              body: JSON.stringify({ id, approved })
+            });
+            streamManager.sendActivity(sessionId, activity, "result");
+          }
+        } else if (body === "yes" || body === "no") {
+          // Fallback for legacy (though Agent might not support it well if it expects JSON, but keeps it for now)
+          console.log(`[Webhook] Received legacy approval '${body}' for session ${sessionId}`);
+          // We can't send an ID, so this might be ignored by the updated Agent, but good to log.
           const activity = create(AgentActivitySchema, { type: "text", body });
           streamManager.sendActivity(sessionId, activity, "result");
         }
