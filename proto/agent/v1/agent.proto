@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package agent.v1;
+
+service AgentService {
+  rpc Connect(ConnectRequest) returns (stream ConnectResponse);
+}
+
+message ConnectRequest {
+  string session_id = 1;
+}
+
+message ConnectResponse {
+  oneof type {
+    AgentActivity elicitation = 1;
+    AgentActivity result = 2;
+  }
+}
+
+message AgentActivity {
+  string type = 1; // "elicitation", "result"
+  string body = 2;
+}

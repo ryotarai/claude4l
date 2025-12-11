@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "start": "tsx src/server/index.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "generate": "buf generate"
   },
   "keywords": [
     "linear",
@@ -17,9 +18,12 @@
   "license": "ISC",
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.1.62",
-    "@bufbuild/protobuf": "^2.2.3",
-    "@connectrpc/connect": "^2.0.1",
-    "@connectrpc/connect-node": "^2.0.1",
+    "@bufbuild/buf": "^1.61.0",
+    "@bufbuild/protobuf": "^2.10.1",
+    "@bufbuild/protoc-gen-es": "^2.10.1",
+    "@connectrpc/connect": "^2.1.1",
+    "@connectrpc/connect-node": "^2.1.1",
+    "@connectrpc/validate": "^0.2.0",
     "@hono/node-server": "^1.19.7",
     "@linear/sdk": "^65.2.0",
     "dotenv": "^16.4.7",

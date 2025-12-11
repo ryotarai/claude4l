@@ -1,5 +1,8 @@
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { PermissionResult, query } from "@anthropic-ai/claude-agent-sdk";
+import { createClient } from "@connectrpc/connect";
+import { createConnectTransport } from "@connectrpc/connect-node";
 import { parseArgs } from "node:util";
+import { AgentService } from "../gen/agent/v1/agent_pb.js";
 import { AgentActivityRequest } from "../shared/service.js";
 
 // Agent entry point
@@ -75,7 +78,63 @@ async function main() {
   try {
     await sendActivity("thought", "Agent started processing with Claude Code...");
 
-    const stream = query({ prompt });
+    // Setup ConnectRPC client and stream listener
+    const transport = createConnectTransport({
+       baseUrl: serverUrl,
+       httpVersion: "1.1" 
+    });
+    const client = createClient(AgentService, transport);
+    
+    let pendingApprovalResolve: ((approved: PermissionResult) => void) | null = null;
+    let pendingToolInput: any | null = null;
+    let streamLoopPromise: Promise<void> | null = null;
+
+    // Start stream listener
+    streamLoopPromise = (async () => {
+       try {
+          const stream = client.connect({ sessionId });
+          for await (const res of stream) {
+             if (res.type.case === "result") {
+                const body = res.type.value.body;
+                console.log(`[Agent] Received result from stream: ${body}`);
+                if (pendingApprovalResolve) {
+                  const resolve: ((approved: PermissionResult) => void) = pendingApprovalResolve
+                  if (body.toLowerCase() === "yes"){
+                    resolve({
+                      behavior: "allow",
+                      updatedInput: pendingToolInput,
+                    })
+                  } else {
+                    resolve({
+                      behavior: "deny",
+                      message: "Denied by the user",
+                    })
+                  }
+                  pendingApprovalResolve = null;
+                }
+             }
+          }
+       } catch (err: any) {
+          console.error("[Agent] Stream error:", err);
+          // If stream dies, we might want to kill the agent or reconnect?
+          // For now, simple exit or log
+       }
+    })();
+
+    const stream = query({ 
+       prompt,
+       options: {
+        canUseTool: async (toolName: string, toolInput: any): Promise<PermissionResult> => {
+          console.log(`[Agent] Requesting approval for tool: ${toolName}`);
+          await sendActivity("elicitation", `I specifically need your approval to use tool **${toolName}**. Reply "yes" to approve or "no" to deny.`);
+          
+          return new Promise<PermissionResult>((resolve) => {
+            pendingToolInput = toolInput;
+            pendingApprovalResolve = resolve;
+          });
+        },
+      },
+    });
 
     for await (const message of stream) {
       switch (message.type) {
@@ -99,6 +158,7 @@ async function main() {
     }
 
     console.log("[Agent] Finished.");
+    // Wait for logic to settle if needed, but here we are done.
   } catch (err: any) {
     console.error("[Agent] Error:", err);
     await sendActivity("error", err.toString());
