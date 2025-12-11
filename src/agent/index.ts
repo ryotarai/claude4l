@@ -1,0 +1,109 @@
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import { parseArgs } from "node:util";
+import { AgentActivityRequest } from "../shared/service.js";
+
+// Agent entry point
+// This runs in the infra (e.g. separate process, container)
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      sessionId: {
+        type: "string",
+      },
+      serverUrl: {
+        type: "string",
+      },
+      payload: {
+        type: "string",
+      },
+    },
+  });
+
+  const sessionId = values.sessionId;
+  const serverUrl = values.serverUrl;
+  const payloadStr = values.payload;
+
+  if (!sessionId || !serverUrl || !payloadStr) {
+    console.error("Missing required arguments");
+    process.exit(1);
+  }
+
+  const payload = JSON.parse(payloadStr);
+
+  console.log(`[Agent] Started for session ${sessionId}`);
+  console.log(`[Agent] Payload:`, payload);
+
+  // Helper to call server
+  const sendActivity = async (type: "thought" | "elicitation" | "action" | "response" | "error", body: string) => {
+    await fetch(`${serverUrl}/api/agent/activity`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ 
+        sessionId, 
+        activity: { type, body } 
+      } as AgentActivityRequest),
+    });
+  };
+
+  // Extract info from payload
+  const agentSession = payload.agentSession;
+  const issue = agentSession.issue;
+  const comments = agentSession.previousComments || [];
+  const latestComment = agentSession.comment;
+  
+  if (!issue) {
+    throw new Error("No issue found in payload");
+  }
+
+  // Construct prompt
+  let prompt = `You are an agent helping with Linear issue: ${issue.identifier} - ${issue.title}\n\n`;
+  prompt += `Description:\n${issue.description || "(No description)"}\n\n`;
+  
+  if (comments.length > 0) {
+    prompt += `Previous comments:\n`;
+    for (const c of comments) {
+      prompt += `- ${c.body} (by ${c.userId})\n`;
+    }
+    prompt += "\n";
+  }
+
+  if (latestComment) {
+    prompt += `Latest request:\n${latestComment.body}\n`;
+  }
+  
+  try {
+    await sendActivity("thought", "Agent started processing with Claude Code...");
+
+    const stream = query({ prompt });
+
+    for await (const message of stream) {
+      switch (message.type) {
+        case "assistant":
+          if (message.message.content && message.message.content.length > 0) {
+            const text = message.message.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n');
+            if (text) {
+               await sendActivity("thought", text);
+            }
+          }
+          break;
+        case "result":
+           if (message.subtype === 'success') {
+             await sendActivity("response", message.result);
+           } else if (message.is_error) {
+             const errorMsg = 'errors' in message ? message.errors.join(', ') : "Unknown error";
+             await sendActivity("error", `Claude Code Error: ${errorMsg}`);
+           }
+           break;
+      }
+    }
+
+    console.log("[Agent] Finished.");
+  } catch (err: any) {
+    console.error("[Agent] Error:", err);
+    await sendActivity("error", err.toString());
+    process.exit(1);
+  }
+}
+
+main().catch(console.error);
