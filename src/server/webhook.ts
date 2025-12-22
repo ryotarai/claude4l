@@ -1,13 +1,12 @@
 import { create } from "@bufbuild/protobuf";
 import { LinearClient } from "@linear/sdk";
 import { LinearWebhookClient } from "@linear/sdk/webhooks";
-import fs from "fs/promises";
 import { Hono } from "hono";
-import path from "path";
 import { AgentActivitySchema } from "../gen/agent/v1/agent_pb.js";
 import { config } from "./config.js";
 import { getInfra } from "./infra.js";
 import { streamManager } from "./rpc.js";
+import { getAccessToken } from "./token.js";
 
 export function registerWebhookRoutes(app: Hono) {
   const webhookClient = new LinearWebhookClient(config.LINEAR_WEBHOOK_SECRET);
@@ -22,12 +21,11 @@ export function registerWebhookRoutes(app: Hono) {
 
         // Attempt to acknowledge immediately to prevent timeout
         try {
-          const credsPath = path.join(process.cwd(), "tmp/creds.json");
-          const credsContent = await fs.readFile(credsPath, "utf-8");
-          const creds = JSON.parse(credsContent);
+          // Attempt to get token (including refresh if needed)
+          const accessToken = await getAccessToken();
 
-          if (creds.access_token) {
-            const client = new LinearClient({ accessToken: creds.access_token });
+          if (accessToken) {
+            const client = new LinearClient({ accessToken });
             await client.createAgentActivity({
               agentSessionId: payload.agentSession.id,
               content: { type: "thought", body: "Starting agent..." }
