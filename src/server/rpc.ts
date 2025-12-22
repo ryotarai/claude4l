@@ -11,6 +11,7 @@ type StreamController = {
 class StreamManager {
   private streams: Map<string, StreamController> = new Map();
   private issueToSession: Map<string, string> = new Map();
+  private sessionToOrg: Map<string, string> = new Map();
 
   registerIssue(issueId: string, sessionId: string) {
     this.issueToSession.set(issueId, sessionId);
@@ -19,6 +20,15 @@ class StreamManager {
 
   getSessionByIssue(issueId: string) {
     return this.issueToSession.get(issueId);
+  }
+
+  registerSessionOrganization(sessionId: string, organizationId: string) {
+    this.sessionToOrg.set(sessionId, organizationId);
+    console.log(`[RPC] Linked session ${sessionId} to organization ${organizationId}`);
+  }
+
+  getSessionOrganization(sessionId: string) {
+    return this.sessionToOrg.get(sessionId);
   }
 
   register(sessionId: string, controller: StreamController) {
@@ -39,7 +49,7 @@ class StreamManager {
     }
 
     const response = create(ConnectResponseSchema, {
-       type: type === "elicitation" 
+      type: type === "elicitation"
         ? { case: "elicitation", value: activity }
         : { case: "result", value: activity }
     });
@@ -55,7 +65,7 @@ export default (router: ConnectRouter) =>
   router.service(AgentService, {
     async *connect(req: ConnectRequest, context: HandlerContext) {
       console.log(`[RPC] Agent connected: ${req.sessionId}`);
-      
+
       const streamQueue: ConnectResponse[] = [];
       let resolveQueue: (() => void) | null = null;
       let isClosed = false;
@@ -80,9 +90,9 @@ export default (router: ConnectRouter) =>
           if (streamQueue.length > 0) {
             yield streamQueue.shift()!;
           } else {
-             // Wait for next item
-             await new Promise<void>(resolve => { resolveQueue = resolve; });
-             resolveQueue = null;
+            // Wait for next item
+            await new Promise<void>(resolve => { resolveQueue = resolve; });
+            resolveQueue = null;
           }
         }
       } finally {

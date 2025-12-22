@@ -16,7 +16,13 @@ export function registerAgentRoutes(app: Hono) {
     console.log(`[Agent ${body.sessionId}] ACTIVITY: ${JSON.stringify(body.activity)}`);
 
     try {
-      const accessToken = await getAccessToken();
+      const { streamManager } = await import("./rpc.js");
+      const organizationId = streamManager.getSessionOrganization(body.sessionId);
+      if (!organizationId) {
+        console.warn(`[Agent ${body.sessionId}] Warning: Organization ID not found for session.`);
+      }
+
+      const accessToken = await getAccessToken(organizationId);
 
       const client = new LinearClient({ accessToken });
 

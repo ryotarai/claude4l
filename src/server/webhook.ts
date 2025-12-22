@@ -19,10 +19,23 @@ export function registerWebhookRoutes(app: Hono) {
       case "created": {
         console.log("Agent session created:", payload.agentSession.id);
 
+        // Extract organization ID from payload
+        // Validating payload structure might be needed if SDK types don't match runtime
+        const organizationId = (payload as any).organizationId || (payload as any).organization?.id;
+
+        if (!organizationId) {
+          console.error("Could not determine organization ID from webhook payload", payload);
+          // If we can't determine org, we can't find the correct token except via fallback
+          // But strict multi-tenant requires orgId.
+          // We can try without orgId and hope there's only one installation in DB (dev mode)
+        }
+
+        let accessToken: string | undefined;
+
         // Attempt to acknowledge immediately to prevent timeout
         try {
           // Attempt to get token (including refresh if needed)
-          const accessToken = await getAccessToken();
+          accessToken = await getAccessToken(organizationId);
 
           if (accessToken) {
             const client = new LinearClient({ accessToken });
@@ -36,6 +49,11 @@ export function registerWebhookRoutes(app: Hono) {
           console.warn("Failed to send initial acknowledgment:", e);
         }
 
+        if (!accessToken) {
+          console.error("No access token available to start agent.");
+          return;
+        }
+
         const infra = getInfra();
 
         // Register issue mapping
@@ -43,9 +61,13 @@ export function registerWebhookRoutes(app: Hono) {
           streamManager.registerIssue(payload.agentSession.issue.id, payload.agentSession.id);
         }
 
+        if (organizationId) {
+          streamManager.registerSessionOrganization(payload.agentSession.id, organizationId);
+        }
+
         // The payload type from the handler is specific, verify if it matches what startAgent expects
         // Assuming yes or casting as needed, but payload is fully typed.
-        await infra.startAgent(payload.agentSession.id, payload as any);
+        await infra.startAgent(payload.agentSession.id, payload as any, accessToken);
         return;
       }
       case "prompted": {

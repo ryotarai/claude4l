@@ -1,8 +1,8 @@
-import fs from "fs/promises";
-import path from "path";
+import { LinearClient } from "@linear/sdk";
 import { config } from "./config.js";
+import { getStorage } from "./storage/factory.js";
+import { Installation } from "./storage/types.js";
 
-const CREDS_PATH = path.join(process.cwd(), "tmp/creds.json");
 const TOKEN_BUFFER_MS = 5 * 60 * 1000; // 5 minutes
 
 export interface TokenData {
@@ -15,59 +15,88 @@ export interface TokenData {
   [key: string]: any;
 }
 
-export async function saveToken(tokenData: TokenData): Promise<void> {
+export async function saveToken(tokenData: TokenData, linearOrganizationId?: string): Promise<void> {
   // Calculate expires_at if not present, based on expires_in
-  if (!tokenData.expires_at && typeof tokenData.expires_in === 'number') {
-    tokenData.expires_at = Date.now() + (tokenData.expires_in * 1000);
+  let expiresAt = tokenData.expires_at;
+  if (!expiresAt && typeof tokenData.expires_in === 'number') {
+    expiresAt = Date.now() + (tokenData.expires_in * 1000);
   }
 
-  await fs.mkdir("tmp", { recursive: true });
-  await fs.writeFile(CREDS_PATH, JSON.stringify(tokenData, null, 2));
-  console.log("Token saved to tmp/creds.json");
+  let orgId = linearOrganizationId;
+  if (!orgId) {
+    // Fetch organization ID if not provided
+    try {
+      const client = new LinearClient({ accessToken: tokenData.access_token });
+      const org = await client.organization;
+      orgId = org.id;
+    } catch (e) {
+      console.error("Failed to fetch organization details:", e);
+      throw new Error("Could not determine Linear Organization ID from token.");
+    }
+  }
+
+  const storage = getStorage();
+  await storage.saveInstallation({
+    linearOrganizationId: orgId,
+    accessToken: tokenData.access_token,
+    refreshToken: tokenData.refresh_token,
+    expiresAt: expiresAt,
+  });
+  console.log(`Token saved for organization ${orgId}`);
 }
 
-export async function getAccessToken(): Promise<string> {
-  let credsContent: string;
-  try {
-    credsContent = await fs.readFile(CREDS_PATH, "utf-8");
-  } catch (error) {
-    throw new Error("No credentials found. Please authenticate via /oauth/authorize first.");
+export async function getAccessToken(linearOrganizationId?: string): Promise<string> {
+  const storage = getStorage();
+
+  let installation: Installation | null = null;
+
+  if (linearOrganizationId) {
+    installation = await storage.getInstallation(linearOrganizationId);
+  } else {
+    // Legacy/Dev fallback: try to get ANY installation if org ID not specified
+    // This is risky for multi-tenant but okay for local dev with single user
+    // Since we don't have a 'getAll' method yet, we might have issues if we strictly need orgId.
+    // However, for RY-41 we want to support multiple installations, so we should enforce orgId where possible.
+    // For now, let's throw if orgId is missing, unless we want to hack it.
+    // But wait, the previous implementation just read a file.
+    // I can modify Storage interface to `listInstallations` or similar, but let's stick to the plan.
+    // If we are testing locally and only have one, we can query the DB directly if needed, but better to fix call sites.
+    console.warn("getAccessToken called without linearOrganizationId. This usage is deprecated.");
+    try {
+      // Quick hack for dev: assuming single tenant for simple dev workflows if not passed
+      // This requires exposing the DB or adding 'getFirst' to storage. 
+      // Let's add 'getAnyInstallation' to Storage or similar? No, let's keep it clean.
+      // I will throw an error and force call sites to be updated, which is part of the plan.
+      throw new Error("linearOrganizationId is required to retreive access token.");
+    } catch (e) {
+      // If we really need fallback, we could query SQLite directly here but that breaks abstraction.
+      throw e;
+    }
   }
 
-  let tokenData: TokenData;
-  try {
-    tokenData = JSON.parse(credsContent);
-  } catch (error) {
-    throw new Error("Failed to parse credentials file.");
-  }
-
-  if (!tokenData.access_token) {
-    throw new Error("No access token found in credentials.");
+  if (!installation) {
+    throw new Error(`No credentials found for organization ${linearOrganizationId}.`);
   }
 
   // Check if expired or about to expire
-  if (tokenData.expires_at) {
-    const timeUntilExpiry = tokenData.expires_at - Date.now();
+  if (installation.expiresAt) {
+    const timeUntilExpiry = installation.expiresAt - Date.now();
     if (timeUntilExpiry < TOKEN_BUFFER_MS) {
-      console.log(`Token expiring soon (in ${Math.round(timeUntilExpiry / 1000)}s). Refreshing...`);
-      return await refreshAccessToken(tokenData);
+      console.log(`Token for ${installation.linearOrganizationId} expiring soon. Refreshing...`);
+      return await refreshAccessToken(installation);
     }
   } else {
-    // If we don't have expires_at, we can't be sure if it's valid.
-    // If we have a refresh token, it's safer to refresh it to get a valid expires_at and ensures we don't use an expired token.
-    if (tokenData.refresh_token) {
+    if (installation.refreshToken) {
       console.log("Token has no expiration data. Refreshing to ensure validity...");
-      return await refreshAccessToken(tokenData);
-    } else {
-      console.warn("Token has no expiration data and no refresh token. Assuming valid (risky).");
+      return await refreshAccessToken(installation);
     }
   }
 
-  return tokenData.access_token;
+  return installation.accessToken;
 }
 
-async function refreshAccessToken(currentTokenData: TokenData): Promise<string> {
-  if (!currentTokenData.refresh_token) {
+async function refreshAccessToken(installation: Installation): Promise<string> {
+  if (!installation.refreshToken) {
     throw new Error("Cannot refresh token: No refresh_token available.");
   }
 
@@ -78,7 +107,7 @@ async function refreshAccessToken(currentTokenData: TokenData): Promise<string> 
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body: new URLSearchParams({
-      refresh_token: currentTokenData.refresh_token,
+      refresh_token: installation.refreshToken,
       client_id: config.LINEAR_CLIENT_ID,
       client_secret: config.LINEAR_CLIENT_SECRET,
       grant_type: "refresh_token",
@@ -94,19 +123,7 @@ async function refreshAccessToken(currentTokenData: TokenData): Promise<string> 
   const newTokenData = await response.json() as TokenData;
   console.log("Token refreshed successfully.");
 
-  // Merge new data with old data (in case refresh response doesn't return everything, though usually it returns a new set)
-  // Usually refresh response contains access_token, expires_in, token_type, scope, and optionally a NEW refresh_token.
-  const updatedTokenData = {
-    ...currentTokenData, // Keep old data (like refresh_token if not rotated)
-    ...newTokenData,     // Overwrite with new data
-  };
+  await saveToken(newTokenData, installation.linearOrganizationId);
 
-  // Recalculate expires_at
-  if (typeof newTokenData.expires_in === 'number') {
-    updatedTokenData.expires_at = Date.now() + (newTokenData.expires_in * 1000);
-  }
-
-  await saveToken(updatedTokenData);
-
-  return updatedTokenData.access_token;
+  return newTokenData.access_token;
 }

@@ -44,7 +44,7 @@ export function registerOAuthRoutes(app: Hono) {
     }
 
     const tokenData = await response.json() as unknown as TokenData;
-    console.log("OAuth token exchanged successfully:", tokenData);
+    console.log("OAuth token exchanged successfully.");
 
     await saveToken(tokenData);
 
