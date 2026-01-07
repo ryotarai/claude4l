@@ -5,8 +5,8 @@ import { saveToken, TokenData } from "./token.js";
 export function registerOAuthRoutes(app: Hono) {
   app.get("/oauth/authorize", async (c) => {
     const params = new URLSearchParams({
-      client_id: config.LINEAR_CLIENT_ID,
-      redirect_uri: `${config.PUBLIC_URL}/oauth/callback`,
+      client_id: config.linear.oauth.clientId,
+      redirect_uri: `${config.server.publicUrl}/oauth/callback`,
       response_type: 'code',
       scope: 'read,write,app:assignable,app:mentionable',
       actor: 'app'
@@ -30,9 +30,9 @@ export function registerOAuthRoutes(app: Hono) {
       },
       body: new URLSearchParams({
         code,
-        redirect_uri: `${config.PUBLIC_URL}/oauth/callback`,
-        client_id: config.LINEAR_CLIENT_ID,
-        client_secret: config.LINEAR_CLIENT_SECRET,
+        redirect_uri: `${config.server.publicUrl}/oauth/callback`,
+        client_id: config.linear.oauth.clientId,
+        client_secret: config.linear.oauth.clientSecret,
         grant_type: "authorization_code",
       }),
     });

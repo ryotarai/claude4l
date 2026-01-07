@@ -18,7 +18,7 @@ import agentRpc from "./rpc.js";
 
 const start = async () => {
   try {
-    const port = parseInt(config.PORT);
+    const port = config.server.port;
     console.log(`Server is running on port ${port}`);
 
     // Create ConnectRPC handler

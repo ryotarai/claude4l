@@ -1,15 +1,47 @@
 import dotenv from "dotenv";
+import fs from "fs";
+import path from "path";
+import YAML from "yaml";
 import { z } from "zod";
 
 dotenv.config();
 
 const envSchema = z.object({
-  PORT: z.string().default("3000"),
-  LINEAR_CLIENT_ID: z.string(),
-  LINEAR_CLIENT_SECRET: z.string(),
-  LINEAR_WEBHOOK_SECRET: z.string(),
-  PUBLIC_URL: z.string().default("http://localhost:3000"),
-  AGENT_SECRET: z.string().default("test-secret"), // Shared secret for agent authentication
+  server: z.object({
+    port: z.number().default(3000),
+    publicUrl: z.string().default("http://localhost:3000"),
+  }),
+  linear: z.object({
+    oauth: z.object({
+      clientId: z.string(),
+      clientSecret: z.string(),
+    }),
+    webhook: z.object({
+      secret: z.string(),
+    }),
+  }),
+  infra: z.object({
+    type: z.enum(["local"]),
+    local: z.object({
+      env: z.record(z.string()).default({}),
+    }).optional(),
+  }).default({ type: "local" }),
+  agent: z.object({
+    secret: z.string().default("test-secret"),
+  }),
 });
 
-export const config = envSchema.parse(process.env);
+const loadConfig = () => {
+  const configPath = path.resolve(process.cwd(), "config.yaml");
+  if (fs.existsSync(configPath)) {
+    try {
+      const fileContent = fs.readFileSync(configPath, "utf8");
+      return YAML.parse(fileContent) || {};
+    } catch (e) {
+      console.warn("Failed to load config.yaml", e);
+    }
+  }
+  return {};
+};
+
+export const config = envSchema.parse(loadConfig());

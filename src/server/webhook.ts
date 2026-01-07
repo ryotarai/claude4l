@@ -9,7 +9,7 @@ import { streamManager } from "./rpc.js";
 import { getAccessToken } from "./token.js";
 
 export function registerWebhookRoutes(app: Hono) {
-  const webhookClient = new LinearWebhookClient(config.LINEAR_WEBHOOK_SECRET);
+  const webhookClient = new LinearWebhookClient(config.linear.webhook.secret);
   const handler = webhookClient.createHandler();
 
   handler.on("AgentSessionEvent", async (payload) => {

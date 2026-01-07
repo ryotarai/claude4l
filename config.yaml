@@ -1,0 +1,13 @@
+server:
+  port: 3001
+  publicUrl: "http://localhost:3001"
+linear:
+  oauth:
+    clientId: "yaml-client-id"
+    clientSecret: "yaml-client-secret"
+  webhook:
+    secret: "yaml-webhook-secret"
+infra:
+  type: "local"
+agent:
+  secret: "yaml-secret"

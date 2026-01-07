@@ -16,7 +16,7 @@ export class LocalInfra implements Infra {
     const args = [
       "src/agent/index.ts",
       "--sessionId", sessionId,
-      "--serverUrl", config.PUBLIC_URL,
+      "--serverUrl", config.server.publicUrl,
       "--payload", JSON.stringify(items)
     ];
 
@@ -24,6 +24,7 @@ export class LocalInfra implements Infra {
       stdio: "inherit", // Pipe output to parent for now to see logs
       env: {
         ...process.env,
+        ...config.infra.local?.env,
         LINEAR_API_KEY: token, // Pass the token as env var for the agent process
         LINEAR_TOKEN: token      // Redundant but safe
       },
